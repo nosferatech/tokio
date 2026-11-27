@@ -1224,7 +1224,28 @@ impl Core {
         // When the final worker transitions **out** of searching to parked, it
         // must check all the queues one last time in case work materialized
         // between the last work scan and transitioning out of searching.
-        let is_last_searcher = worker.handle.shared.idle.transition_worker_to_parked(
+        //
+        // Every parking worker does that check, not only the last searcher. A
+        // worker that is not searching (its `transition_worker_to_searching`
+        // was refused) still counts as unparked from its last look at the
+        // queues until the decrement below, and a task pushed in that gap calls
+        // `notify_should_wakeup`, sees every worker unparked and wakes nobody.
+        // Without the check, the task stays queued while this worker sleeps.
+        //
+        // Why the check closes the gap: the decrement is a SeqCst RMW on
+        // `Idle::state`, and so is the pusher's `fetch_add(0)` in
+        // `notify_should_wakeup`, made after its push. Every write to `state` is
+        // an RMW, so whichever of the two comes first in `state`'s modification
+        // order synchronizes with the other. Pusher first: the push happens
+        // before the decrement, so the check below sees the task (or someone
+        // already took it). Decrement first: the pusher sees this worker parked
+        // (`num_unparked < num_workers`) and wakes a sleeper, unless a worker is
+        // searching, whose own last-searcher check covers it. If the check finds
+        // work and the woken sleeper is this worker (it is in `sleepers` by
+        // now), its `unpark` is stored in the parker, the `park` that follows
+        // returns at once and `transition_from_parked` finds it out of
+        // `sleepers`, as for the last searcher.
+        worker.handle.shared.idle.transition_worker_to_parked(
             &worker.handle.shared,
             worker.index,
             self.is_searching,
@@ -1234,9 +1255,7 @@ impl Core {
         // only.
         self.is_searching = false;
 
-        if is_last_searcher {
-            worker.handle.notify_if_work_pending();
-        }
+        worker.handle.notify_if_work_pending();
 
         true
     }
