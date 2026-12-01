@@ -1,6 +1,7 @@
 mod queue;
 mod shutdown;
 mod yield_now;
+mod park_recheck;
 
 /// Full runtime loom tests. These are heavy tests and take significant time to
 /// run on CI.
